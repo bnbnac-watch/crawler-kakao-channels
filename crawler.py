@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
@@ -22,6 +23,19 @@ def build_item_id(href: str, text: str) -> str:
     """seen_items와 대조되는 키. API 경로와 렌더 경로가 같은 글에 대해 바이트 단위로 같은 값을
     만들어야 하므로 두 경로가 반드시 이 함수를 거친다 — 어긋나면 기존 글이 새 글로 오인식된다."""
     return f"{href}::{text}"
+
+
+def build_post_url(channel_id: str, post_id) -> str:
+    return f"{_BASE_URL}/{channel_id}/{post_id}"
+
+
+def _extract_post_id(href: str, channel_id: str) -> str | None:
+    """목록 링크 형식은 카카오가 바꾼다(/{채널}/{id} → /{채널}/contents/posts/{id}). 글 번호만 믿는다."""
+    parsed = urlparse(urljoin(_BASE_URL, href))
+    if parsed.hostname != urlparse(_BASE_URL).hostname:
+        return None
+    match = re.fullmatch(rf"/{re.escape(channel_id)}/(?:contents/posts/)?(\d+)", parsed.path)
+    return match.group(1) if match else None
 
 
 class KakaoPostsApiCrawler(BaseCrawler):
@@ -74,7 +88,7 @@ class KakaoPostsApiCrawler(BaseCrawler):
                 if isinstance(block, dict) and block.get("t") == "text" and isinstance(block.get("v"), str)
             )
             text = title.strip() + body
-            href = f"{_BASE_URL}/{channel_id}/{post_id}"
+            href = build_post_url(channel_id, post_id)
             items.append(Item(id=build_item_id(href, text), title=text, url=href))
         return items
 
@@ -89,11 +103,10 @@ class KakaoChannelsCrawler(RenderCrawler):
 
     def parse(self, html: str, params: dict) -> list[Item]:
         channel_id = params["channel_id"]
-        url = f"{_BASE_URL}/{channel_id}/posts"
         try:
             soup = BeautifulSoup(html, "html.parser")
             items = []
-            seen_hrefs = set()
+            seen_post_ids = set()
             for link in soup.select("a"):
                 try:
                     text = link.get_text(strip=True)
@@ -102,15 +115,17 @@ class KakaoChannelsCrawler(RenderCrawler):
                     href = link.get("href")
                     if not href:
                         continue
-                    if not href.startswith("http"):
-                        href = f"{_BASE_URL}{href}"
-                    if href in seen_hrefs or href == url:
+                    post_id = _extract_post_id(href, channel_id)
+                    if post_id is None or post_id in seen_post_ids:
                         continue
-                    seen_hrefs.add(href)
+                    seen_post_ids.add(post_id)
+                    href = build_post_url(channel_id, post_id)
                     items.append(Item(id=build_item_id(href, text), title=text, url=href))
                 except Exception:
                     continue
 
+            if not items:
+                raise CrawlerException("목록에서 게시글 링크를 찾지 못함")
             logger.info("파싱 완료: channel=%s, %d개", channel_id, len(items))
             return items
         except Exception as e:
