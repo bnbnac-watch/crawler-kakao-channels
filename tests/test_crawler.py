@@ -172,3 +172,41 @@ def test_parse_images_dedupes_same_url():
     html = f"<body>{_content_img('', 'a')}{_content_img('', 'a')}</body>"
 
     assert KakaoChannelsCrawler().parse_images(html, _POST_URL) == ["https://k.kakaocdn.net/dn/a/img_xl.jpg"]
+
+
+# ---------------------------------------------------------------------------
+# 렌더 경로: 목록 링크 형식이 달라져도 API 경로와 같은 Item을 만들어야 한다
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("href", [
+    f"/{CHANNEL}/contents/posts/115544660",
+    f"/{CHANNEL}/contents/posts/115544660?post_only=true",
+    f"https://pf.kakao.com/{CHANNEL}/contents/posts/115544660",
+])
+def test_html_item_with_contents_posts_link_equals_api_item(href):
+    api_items = KakaoPostsApiCrawler().parse_posts(_api_response(_post(115544660, "12월 11일 메뉴입니다")), CHANNEL)
+
+    html_items = KakaoChannelsCrawler().parse(_html((href, "12월 11일 메뉴입니다", "")), {"channel_id": CHANNEL})
+
+    assert html_items == api_items
+
+
+def test_html_parse_drops_links_that_are_not_posts_of_the_channel():
+    html = _html(
+        ("#kakaoBody", "본문 바로가기", ""),
+        (f"/{CHANNEL}", "채널 이름", ""),
+        ("/_other/contents/posts/1", "다른 채널 글", ""),
+        ("https://example.com/_aZJxon/2", "외부 링크", ""),
+        (f"/{CHANNEL}/contents/posts/3", "글", ""),
+    )
+
+    items = KakaoChannelsCrawler().parse(html, {"channel_id": CHANNEL})
+
+    assert [i.url for i in items] == [f"https://pf.kakao.com/{CHANNEL}/3"]
+
+
+def test_html_parse_raises_when_no_post_link_is_found():
+    html = _html(("#kakaoBody", "본문 바로가기", ""), (f"/{CHANNEL}/new-format/1", "글", ""))
+
+    with pytest.raises(CrawlerException):
+        KakaoChannelsCrawler().parse(html, {"channel_id": CHANNEL})
